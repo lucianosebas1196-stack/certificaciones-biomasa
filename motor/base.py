@@ -30,6 +30,9 @@ TIPOLOGIAS = ["CHIP", "ASERRIN", "Fino/Raleo", "C LARGO", "C LARGO SECO", "C COR
 
 
 MOVIMIENTOS = {"ingreso", "mi", "me"}
+# Playas / pilas internas de la planta (P1, P2…): son movimientos internos (MI), nunca proveedores.
+# Si en el maestro alguna quedó cargada como "Ingreso", no se certifica y se avisa.
+PATRON_PLAYA_INTERNA = r"^[Pp]\s*\d{1,3}$"
 
 
 PESO_MIN, PESO_MAX = 3000, 45000

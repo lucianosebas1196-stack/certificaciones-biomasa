@@ -127,7 +127,7 @@ def _quien(nombre_enviado):
 
 
 def _rol_necesario(metodo, ruta):
-    if ruta.startswith("/api/usuarios") or ruta in ("/api/numeracion", "/api/respaldo") or (ruta.startswith("/api/imagen/") and metodo != "GET") \
+    if ruta.startswith("/api/usuarios") or ruta in ("/api/numeracion", "/api/numero", "/api/respaldo") or (ruta.startswith("/api/imagen/") and metodo != "GET") \
             or (ruta == "/api/tema" and metodo != "GET"):
         return "admin"
     if (metodo in ("GET", "HEAD") and ruta != "/api/descargar_config") or ruta in ("/api/armar", "/api/logout", "/api/clave"):
@@ -152,7 +152,7 @@ def _sesion_de(request):
     return token, dict(us, usuario=ses["u"])
 
 
-app_web = FastAPI(title="Certificaciones de biomasa", version="3.0.1",
+app_web = FastAPI(title="Certificaciones de biomasa", version="3.0.4",
                   docs_url=None, redoc_url=None, openapi_url=None)
 # Un solo cambio a la vez: evita, por ejemplo, que un doble clic en "Confirmar" use dos números correlativos
 CANDADO = threading.RLock()
@@ -1547,6 +1547,7 @@ class Usuario(BaseModel):
     periodos: list[str] | None = None
     proveedor: str | None = None
     numero: int | None = None      # Nº de certificación puesto a mano (solo Administrador; opcional)
+    forzar: bool = False           # usar el Nº aunque ya esté usado (ej. rectificación con el mismo número)
 
 
 @app_web.post("/api/confirmar")
@@ -1567,7 +1568,7 @@ def _confirmar(key, u):
         a.marcar_revisadas(u.usuario, f"Revisado en la web ({u.usuario})", [key])
     deshacer = None
     if u.numero:
-        deshacer = _numero_a_mano(a, key, int(u.numero))
+        deshacer = _numero_a_mano(a, key, int(u.numero), u.forzar)
     ok, msg, rutas = a.confirmar_cert(key, u.usuario)
     if not ok and deshacer:
         deshacer()
@@ -1577,33 +1578,54 @@ def _confirmar(key, u):
     return _detalle(a.certs[key])
 
 
-def _numeros_usados():
-    usados = set()
-    estados = [json.loads(r.read_text(encoding="utf-8")) for r in TRABAJO.glob("certificaciones_*/estado_*.json")]
-    for e in estados + [x.estado for x in S.apps.values()]:
-        for m in e.get("meta", {}).values():
+def _numeros_usados(salvo=None):
+    """{número: ['Noviembre 2026 · 2Q|Proveedor A', ...]} con todos los Nº ya puestos (salvo la certificación `salvo`)."""
+    usados = {}
+    vistos = {}
+    for r in TRABAJO.glob("certificaciones_*/estado_*.json"):
+        try:
+            e = json.loads(r.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        vistos[(e.get("anio"), e.get("mes"))] = e
+    for x in S.apps.values():
+        vistos[(x.estado.get("anio"), x.estado.get("mes"))] = x.estado
+    for (anio, mes), e in vistos.items():
+        for k, m in e.get("meta", {}).items():
+            if salvo and (anio, mes, k) == salvo:
+                continue
             n = str(m.get("numero") or "")
             if "-" in n and n.rsplit("-", 1)[1].isdigit():
-                usados.add(int(n.rsplit("-", 1)[1]))
+                nombre_mes = cb.MESES[int(mes)] if str(mes).isdigit() and 1 <= int(mes) <= 12 else str(mes)
+                donde = f"{nombre_mes} {anio} · {k}"
+                usados.setdefault(int(n.rsplit("-", 1)[1]), []).append(donde)
     return usados
 
 
-def _numero_a_mano(a, key, n):
-    """Nº elegido a mano para ESTA certificación (ej. para respetar una numeración hecha fuera del programa).
-    Solo el Administrador; nunca un número ya usado; si es mayor al próximo, la numeración sigue desde ahí."""
+def _controlar_numero(a, key, n, forzar):
+    """Valida un Nº elegido a mano. Si ya se usó, pide confirmación (409) salvo que venga forzar=True."""
     u = _usuario_actual()
     if LOGIN_ACTIVO and (not u or u.get("rol") != "admin"):
-        raise HTTPException(403, "Solo un Administrador puede poner el número de certificación a mano.")
+        raise HTTPException(403, "Solo un Administrador puede poner o cambiar el número de certificación.")
     if key not in a.certs:
         raise HTTPException(404, "No existe esa certificación.")
-    meta = a.estado["meta"].setdefault(key, {})
-    if meta.get("numero"):
-        raise HTTPException(400, f"Esta certificación ya tiene el Nº {meta['numero']}: no se puede cambiar.")
     if not 1 <= n <= 99_999_999:
         raise HTTPException(400, "Número fuera de rango.")
-    if n in _numeros_usados():
-        raise HTTPException(400, f"El Nº {n} ya se usó en otra certificación.")
+    usado = _numeros_usados(salvo=(a.estado.get("anio"), a.estado.get("mes"), key)).get(n)
+    if usado and not forzar:
+        raise HTTPException(409, f"El Nº {n} ya se usó en: {'; '.join(usado)}. "
+                                 "Si es a propósito (por ejemplo, una rectificación con el mismo número), confirmalo.")
+    return u, usado
+
+
+def _numero_a_mano(a, key, n, forzar=False):
+    """Nº elegido a mano para ESTA certificación al confirmarla (ej. para respetar una numeración hecha fuera del
+    programa o rectificar con el mismo número). Solo el Administrador. Si el Nº ya se usó, hay que confirmarlo
+    (forzar). Si es mayor al próximo, la numeración sigue desde ahí."""
+    u, usado = _controlar_numero(a, key, n, forzar)
+    meta = a.estado["meta"].setdefault(key, {})
     prox_antes, par_antes = int(a.estado["proximo"]), int(S.par["NUMERO_INICIAL"]) if S.par else None
+    num_antes = meta.get("numero")
     meta["numero"] = f"{a.estado['prefijo']}-{n:08d}"
     if n >= int(a.estado["proximo"]):
         a.estado["proximo"] = n + 1
@@ -1611,15 +1633,55 @@ def _numero_a_mano(a, key, n):
             S.par["NUMERO_INICIAL"] = max(int(S.par["NUMERO_INICIAL"]), n + 1)
     a.recalcular(key)
     uu = u["usuario"] if u else "local"
-    _registrar_acceso(uu, "-", f"Nº PUESTO A MANO: {meta['numero']} en {key} ({a.estado['mes']}/{a.estado['anio']})")
+    _registrar_acceso(uu, "-", f"Nº PUESTO A MANO: {meta['numero']} en {key} ({a.estado['mes']}/{a.estado['anio']})"
+                      + (" · REPETIDO A PROPÓSITO (también en " + "; ".join(usado) + ")" if usado else ""))
 
     def deshacer():
-        meta.pop("numero", None)
+        if num_antes:
+            meta["numero"] = num_antes
+        else:
+            meta.pop("numero", None)
         a.estado["proximo"] = prox_antes
         if S.par is not None and par_antes is not None:
             S.par["NUMERO_INICIAL"] = par_antes
         a.recalcular(key)
     return deshacer
+
+
+class CambioNumero(BaseModel):
+    anio: int
+    mes: int
+    numero: int
+    usuario: str | None = None
+    forzar: bool = False
+
+
+@app_web.post("/api/numero")
+def cambiar_numero(key: str, n: CambioNumero):
+    """Cambia el Nº de una certificación, aunque ya esté confirmada (solo Administrador). Si estaba confirmada,
+    se regeneran el PDF y el Excel con el Nº nuevo."""
+    with CANDADO:
+        a = _app(n.anio, n.mes)
+        u, usado = _controlar_numero(a, key, int(n.numero), n.forzar)
+        quien = _quien(n.usuario)
+        numero = f"{a.estado['prefijo']}-{int(n.numero):08d}"
+        if a.certs[key]["numero"] == numero:
+            return _con_aviso(_detalle(a.certs[key]))
+        if int(n.numero) >= int(a.estado["proximo"]):
+            a.estado["proximo"] = int(n.numero) + 1
+            if S.par is not None:
+                S.par["NUMERO_INICIAL"] = max(int(S.par["NUMERO_INICIAL"]), int(n.numero) + 1)
+        anterior = a.certs[key]["numero"] or "—"
+        ok, msg, _ = a.cambiar_numero(key, numero, quien)
+        a.guardar_estado()
+        if not ok:
+            raise HTTPException(400, msg)
+        _registrar_acceso(u["usuario"] if u else "local", "-",
+                          f"Nº CAMBIADO: {anterior} → {numero} en {key} ({a.estado['mes']}/{a.estado['anio']})"
+                          + (" · REPETIDO A PROPÓSITO (también en " + "; ".join(usado) + ")" if usado else ""))
+        _sync()
+        _invalidar_otros(False)
+        return _con_aviso(_detalle(a.certs[key]))
 
 
 @app_web.post("/api/confirmar_todos")

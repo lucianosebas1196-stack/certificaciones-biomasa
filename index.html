@@ -75,7 +75,7 @@ header button.img{background:rgba(255,255,255,.15);color:#fff;border-color:rgba(
 background:#FAFBFA center/contain no-repeat;color:var(--gris);font-size:11px;flex:none}
 .slot .txt{flex:1;font-size:13px}.slot .btns{display:flex;flex-direction:column;gap:6px}
 header #quien{white-space:nowrap}
-body.solo-consulta #todos, body.solo-consulta #dGuardar, body.solo-consulta #dConfirmar, body.solo-consulta #armar ~ .nada,
+body.solo-consulta #todos, body.solo-consulta #dGuardar, body.solo-consulta #dConfirmar, body.solo-consulta #dCambiarNum, body.solo-consulta #armar ~ .nada,
 body.solo-consulta #drop, body.solo-consulta #bajarCfg{display:none}
 @media (max-width:900px){.pasos{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}}
 </style>
@@ -356,9 +356,32 @@ function pintarDetalle(){
     ${c.criticas.length?`<label style="color:var(--tinta);margin-top:6px"><input type="checkbox" id="dRev" ${c.revisada?"checked":""}> Revisé las observaciones y la certificación es correcta</label>`:""}
     <h3>5 · Guardar y confirmar</h3>
     <textarea id="dMotivo" rows="2" style="width:100%" placeholder="Motivo de los cambios (obligatorio si cambiás descuentos)"></textarea>
-    <div class="fila" style="margin-top:8px"><button class="sec" id="dGuardar">Guardar cambios</button>${(!c.numero && (!YO || !YO.login || YO.rol === "admin")) ? `<label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--tinta)" title="Opcional: dejalo vacío para usar el próximo número automático">Nº a mano <input type="text" id="dNumero" placeholder="automático" style="width:110px"></label>` : ""}<button class="prim" id="dConfirmar">Confirmar y generar PDF + Excel</button>
+    <div class="fila" style="margin-top:8px"><button class="sec" id="dGuardar">Guardar cambios</button>${(!c.numero && (!YO || !YO.login || YO.rol === "admin")) ? `<label style="display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--tinta)" title="Opcional: dejalo vacío para usar el próximo número automático">Nº a mano <input type="text" id="dNumero" placeholder="automático" style="width:110px"></label>` : ""}${(c.numero && (!YO || !YO.login || YO.rol === "admin")) ? `<button class="sec" id="dCambiarNum" title="Cambiar el número de esta certificación (también si ya está confirmada: se regeneran el PDF y el Excel)">Cambiar Nº</button>` : ""}<button class="prim" id="dConfirmar">Confirmar y generar PDF + Excel</button>
       ${c.pdf?`<a class="arch" href="/api/descargar?ruta=${encodeURIComponent(c.pdf)}">⬇ PDF</a>`:""}${c.excel?`<a class="arch" href="/api/descargar?ruta=${encodeURIComponent(c.excel)}">⬇ Excel</a>`:""}</div>`;
   $("#dGuardar").onclick = guardar; $("#dConfirmar").onclick = confirmar;
+  if($("#dCambiarNum")) $("#dCambiarNum").onclick = cambiarNumero;
+}
+// Nº elegido a mano: si ya se usó, el servidor responde "ya se usó en…" y se pide confirmación para repetirlo
+async function conNumeroRepetido(enviar){
+  try { return await enviar(false); }
+  catch(e){
+    if(!/ya se usó/.test(e.message)) throw e;
+    if(!confirm(e.message.replace(" Si es a propósito", "\n\nSi es a propósito") + "\n\n¿Usar ese número igual?")) throw new Error("No se cambió el número.");
+    return await enviar(true);
+  }
+}
+async function cambiarNumero(){
+  const actual = (ACTUAL.numero || "").split("-").pop().replace(/^0+/, "");
+  const txt = prompt(`Nº actual: ${ACTUAL.numero || "—"}\nNuevo número de certificación (solo el número):` +
+                     (ACTUAL.estado === "CONFIRMADA" ? "\n\nYa está confirmada: se vuelven a generar el PDF y el Excel con el Nº nuevo." : ""), actual);
+  if(txt === null) return;
+  const nro = parseInt(String(txt).replace(/\D/g, ""), 10);
+  if(!nro) return aviso("Escribí un número válido.", true);
+  try {
+    ACTUAL = await conNumeroRepetido(forzar => post(`/api/numero?key=${encodeURIComponent(ACTUAL.key)}`,
+                                                     {usuario: usuario(), numero: nro, forzar, ...CTX}));
+    pintarDetalle(); await refrescar(); aviso(`✅ Ahora es la Nº ${ACTUAL.numero}` + (ACTUAL.pdf ? ": PDF y Excel regenerados" : ""));
+  } catch(e){ aviso(e.message, true); }
 }
 // números como se escriben acá: 21.500 · 21500 · 21.500,50 · 2,7 · 2.7 (con un solo punto y 1-2 decimales)
 const num = s => { s = String(s).trim().replace(/[%$\s]/g,""); if(s==="") return null;
@@ -415,7 +438,7 @@ async function confirmar(){
   const bt = $("#dConfirmar"); bt.disabled = true; bt.textContent = "Generando PDF y Excel…";
   const nroTxt = $("#dNumero") ? $("#dNumero").value.replace(/\D/g, "") : "";
   if(nroTxt && !confirm(`Se va a confirmar con el Nº ${nroTxt} (elegido a mano). ¿Seguir?`)){ bt.disabled = false; bt.textContent = "Confirmar y generar PDF + Excel"; return; }
-  try { ACTUAL = await post(`/api/confirmar?key=${encodeURIComponent(ACTUAL.key)}`, {usuario:usuario(), incluir_revisar:true, ...CTX, ...(nroTxt ? {numero: parseInt(nroTxt, 10)} : {})});
+  try { ACTUAL = await conNumeroRepetido(forzar => post(`/api/confirmar?key=${encodeURIComponent(ACTUAL.key)}`, {usuario:usuario(), incluir_revisar:true, ...CTX, ...(nroTxt ? {numero: parseInt(nroTxt, 10), forzar} : {})}));
     pintarDetalle(); await refrescar(); aviso(`✅ Confirmada Nº ${ACTUAL.numero}: PDF y Excel listos`); }
   catch(e){ aviso(e.message, true); bt.disabled = false; bt.textContent = "Confirmar y generar PDF + Excel"; }
 }

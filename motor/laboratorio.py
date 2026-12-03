@@ -13,9 +13,19 @@ from .config import info_proveedor, puntos, unidad
 
 def leer_humedad(ruta, hoja="GENERAL"):
     raw = pd.read_excel(ruta, sheet_name=hoja, header=None, nrows=15)
-    fila_h = next(i for i, r in raw.iterrows() if "PROVEEDOR" in r.values and "Fecha" in r.values)
+    fila_h = next((i for i, r in raw.iterrows() if "PROVEEDOR" in r.values and "Fecha" in r.values), None)
+    if fila_h is None:      # título "Fecha" pisado: se ubica la fila por PROVEEDOR + REMITO
+        fila_h = next(i for i, r in raw.iterrows() if "PROVEEDOR" in r.values and "REMITO" in r.values)
     g = pd.read_excel(ruta, sheet_name=hoja, header=fila_h)
     g.columns = [str(c).strip() for c in g.columns]
+    cols = list(g.columns)
+    # En la planilla, Fecha y Hora son las dos columnas a la izquierda de PROVEEDOR. Si alguien escribió encima de
+    # esos títulos, se recuperan por posición (solo si esas columnas no tienen otro título conocido).
+    ip = cols.index("PROVEEDOR")
+    if "Fecha" not in cols and ip >= 2:
+        cols[ip - 2] = "Fecha"
+        if "Hora" not in cols: cols[ip - 1] = "Hora"
+        g.columns = cols
     h = pd.DataFrame({
         "Fecha": pd.to_datetime(g["Fecha"], errors="coerce").dt.normalize(),
         "Proveedor": g["PROVEEDOR"].apply(_txt).str.replace(r"\s+", " ", regex=True),

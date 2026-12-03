@@ -1,6 +1,6 @@
 # Sistema web de certificaciones de biomasa
 
-**Versión 3.0.1** · noviembre de 2026
+**Versión 3.0.4** · diciembre de 2026
 
 Aplicación web interna que automatiza las certificaciones de entrega de biomasa a proveedores en una planta de generación de energía.
 
@@ -48,6 +48,13 @@ Lee el maestro de ingresos de camiones y la planilla de calidad del laboratorio.
 - **Usuarios y sesiones en SQLite** (antes JSON), con consultas parametrizadas y vencimiento de sesiones.
 - **Lista blanca de IP** para el modo red y **config a prueba de Excel abierto** (si está bloqueado, guarda una copia pendiente y la aplica sola).
 - **Versiones fijas** de las librerías en `requirements_web.txt`.
+
+### 3.0.2 a 3.0.4
+
+- **Planilla del laboratorio más tolerante:** si se pisan los encabezados de fecha y hora, igual encuentra la fila de títulos (por PROVEEDOR y REMITO) y la reconoce como planilla de calidad. Antes la salteaba sin avisar y los camiones quedaban sin humedad ni finos.
+- **Playas internas** (P1, P6…) cargadas por error como Ingreso: no se certifican y aparece un aviso para corregir el maestro.
+- **Remitos repetidos por punto de entrega:** cuando varios puntos se certifican juntos, cada uno numera sus remitos por separado y ya no se marcan como duplicados entre sí.
+- **Nº de certificación editable** aunque ya se haya usado (solo Administrador): avisa en qué certificación está, pide confirmación, deja registro y, si estaba confirmada, regenera el PDF y el Excel y guarda los anteriores en `reemplazados`.
 
 ## Calidad y pruebas
 

@@ -6,7 +6,7 @@ import pandas as pd
 from openpyxl import load_workbook
 
 from .base import (
-    C_BATEA, C_DIA, C_LLENO, C_MOV, C_NETO, C_PATENTE, C_PROV, C_REM_PLANTA, C_REM_PROV, C_TIPO,
+    C_BATEA, C_DIA, C_LLENO, C_MOV, C_NETO, C_PATENTE, C_PROV, C_REM_PLANTA, C_REM_PROV, C_TIPO, PATRON_PLAYA_INTERNA,
     C_VACIO, TIPOLOGIAS)
 from .formato import _canon_tipo, _limpio, _patente, _txt
 
@@ -75,6 +75,7 @@ def preparar(df, conf=None):
                     d.loc[m, C_PROV] = destino
                     unificados.setdefault(destino, []).append(k)
     d = d[~d[C_PROV].str.casefold().isin(["", "none", "nan"])]
+    d = d[~d[C_PROV].str.match(PATRON_PLAYA_INTERNA)]      # P6 cargado como "Ingreso": movimiento interno
     # nombre con el que el laboratorio y el maestro registraron el camión (para asignar las muestras)
     d["_prov_lab"] = d[C_PROV]
     d = separar_por_patente(d, conf)
@@ -126,7 +127,8 @@ def tipo_archivo(ruta):
         if "GENERAL" in hojas:
             ws = wb.worksheets[hojas.index("GENERAL")]
             celdas = {str(c).strip() for fila in ws.iter_rows(max_row=15, values_only=True) for c in fila if c}
-            if {"PROVEEDOR", "Fecha"} <= celdas and any("Humedad" in c for c in celdas):
+            # "Fecha" puede faltar si alguien escribió encima del título: alcanza con PROVEEDOR + REMITO + Humedad
+            if "PROVEEDOR" in celdas and ("Fecha" in celdas or "REMITO" in celdas) and any("Humedad" in c for c in celdas):
                 return "calidad"
         texto = " ".join(str(c) for ws in wb.worksheets[:2] for fila in ws.iter_rows(max_row=20, values_only=True)
                          for c in fila if c).upper()

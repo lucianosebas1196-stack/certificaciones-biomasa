@@ -1,4 +1,4 @@
-CERTIFICACIONES DE BIOMASA - VERSIÓN WEB 3.0.1
+CERTIFICACIONES DE BIOMASA - VERSIÓN WEB 3.0.4
 =============================================
 
 Qué es: el mismo programa del cuaderno de Colab, pero como una página web que corre en tu PC.

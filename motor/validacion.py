@@ -8,7 +8,7 @@ import pandas as pd
 
 from .base import (
     ADV, CRIT, C_DIA, C_LLENO, C_MOV, C_NETO, C_PROV, C_QUINC, C_REM_PLANTA, C_REM_PROV, C_TIPO,
-    C_VACIO, MESES, MOVIMIENTOS, PESO_MAX, PESO_MIN, SIN_REMITO)
+    C_VACIO, MESES, MOVIMIENTOS, PATRON_PLAYA_INTERNA, PESO_MAX, PESO_MIN, SIN_REMITO)
 from .formato import _limpio, _num_remito, _txt, miles
 
 
@@ -57,9 +57,12 @@ def validar_maestro(df_raw, d, conf, anio, mes):
     hist = d[(d[C_DIA] > ini - pd.DateOffset(months=6)) & (d[C_DIA] <= fin)]
     hist = hist[~hist[C_REM_PROV].str.upper().isin(SIN_REMITO)]
     # proveedores que habitualmente ponen el mismo remito a varios camiones (ej. MyM): solo aviso, no crítico
-    rep_ = hist.groupby([C_PROV, C_REM_PROV])[C_REM_PLANTA].transform("size") > 1
-    habitual = (rep_.groupby(hist[C_PROV]).mean() >= 0.2).to_dict()
-    for (prov, rp), g in hist.groupby([C_PROV, C_REM_PROV]):
+    # Se compara dentro de cada punto de entrega (nombre del maestro): varios puntos que se certifican juntos
+    # (ej. los de una misma empresa de transporte) numeran sus remitos por separado y pueden coincidir.
+    punto = hist["_prov_lab"] if "_prov_lab" in hist.columns else hist[C_PROV]
+    rep_ = hist.groupby([punto, hist[C_REM_PROV]])[C_REM_PLANTA].transform("size") > 1
+    habitual = (rep_.groupby(punto).mean() >= 0.2).to_dict()
+    for (prov, rp), g in hist.groupby([punto, hist[C_REM_PROV]]):
         if len(g) > 1 and (g[C_DIA] >= ini).any():
             otros = ", ".join(f"{r} ({fe:%d/%m})" for r, fe in zip(g[C_REM_PLANTA], g[C_DIA]))
             for i in g.loc[g[C_DIA] >= ini, "_id"]:
@@ -95,6 +98,12 @@ def validar_maestro(df_raw, d, conf, anio, mes):
         globales.append({"sev": CRIT, "prov": _txt(f[C_PROV]), "fecha": f[C_DIA], "rem": _txt(f[C_REM_PLANTA]),
                          "msg": f"TIPO DE MOVIMIENTO '{_txt(f[C_MOV])}' no reconocido: no se certifica. "
                                 "Si es un ingreso, traelo con 'Traer remito del maestro'."})
+
+    playa = _limpio(m_raw[C_PROV]).str.match(PATRON_PLAYA_INTERNA) & (tipo_mov == "ingreso")
+    for _, f in m_raw[playa].iterrows():
+        globales.append({"sev": ADV, "prov": _txt(f[C_PROV]), "fecha": f[C_DIA], "rem": _txt(f[C_REM_PLANTA]),
+                         "msg": f"'{_txt(f[C_PROV])}' es una playa interna pero está cargada como Ingreso: no se certifica. "
+                                "Corregí TIPO DE MOVIMIENTO a MI en el maestro."})
 
     if conf is not None:
         for prov in sorted(mes_df[C_PROV].unique()):
