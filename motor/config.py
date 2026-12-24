@@ -23,7 +23,7 @@ def plantilla_config(d):
                          "NOMBRE HUMEDAD": "", "DESCUENTA HUMEDAD": "NO", "TOLERANCIA HUMEDAD %": "",
                          "LIMITE HUMEDAD %": "", "DESCUENTA GRANULOMETRIA": "SI", "TOLERANCIA FINOS %": "",
                          "CERTIFICAR CON": "", "FORMATO": "", "SOLO PATENTES": "", "OTRAS PATENTES A": "",
-                         "SI TRANSPORTA": "", "FRECUENCIA": ""})
+                         "SI TRANSPORTA": "", "FRECUENCIA": "", "SOLO TIPOLOGIA": "", "OTRAS TIPOLOGIAS A": ""})
     clar = conf["PROVEEDOR (maestro)"].str.upper().str.startswith("ROBLESUR")
     conf.loc[clar, ["SOLO PATENTES", "OTRAS PATENTES A", "SI TRANSPORTA"]] = ["AA123BB", "AGROMAD", "AGROMAD"]
     agromad = conf["PROVEEDOR (maestro)"].str.upper().str.startswith("AGROMAD")
@@ -83,7 +83,8 @@ def leer_config(ruta):
     _porcentajes_excel(ruta, conf)
     for col in ("UNIFICAR CON", "NOMBRE HUMEDAD", "DESCUENTA HUMEDAD", "TOLERANCIA HUMEDAD %", "LIMITE HUMEDAD %",
                 "DESCUENTA GRANULOMETRIA", "TOLERANCIA FINOS %", "LIMITE FINOS %", "CERTIFICAR CON", "FORMATO",
-                "SOLO PATENTES", "OTRAS PATENTES A", "SI TRANSPORTA", "FRECUENCIA", "MONEDA"):
+                "SOLO PATENTES", "OTRAS PATENTES A", "SI TRANSPORTA", "FRECUENCIA", "MONEDA",
+                "SOLO TIPOLOGIA", "OTRAS TIPOLOGIAS A"):
         if col not in conf.columns:
             conf[col] = ""
     conf["PROVEEDOR (maestro)"] = conf["PROVEEDOR (maestro)"].str.strip().str.replace(r"\s+", " ", regex=True)

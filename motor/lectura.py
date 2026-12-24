@@ -86,13 +86,27 @@ def preparar(df, conf=None):
 
 
 def separar_por_patente(d, conf):
-    """Regla del config: si un punto de entrega tiene SOLO PATENTES (ej. ROBLESUR (Pérez) = AA123BB), sus camiones
+    """Reglas del config. SOLO TIPOLOGIA: el punto se queda solo con esos productos; el resto pasa a
+    OTRAS TIPOLOGIAS A. SOLO PATENTES: si un punto de entrega tiene SOLO PATENTES (ej. ROBLESUR (Pérez) = AA123BB), sus camiones
     con otras patentes pasan al proveedor de OTRAS PATENTES A (ej. AGROMAD); si además tiene SI TRANSPORTA (ej.
     AGROMAD), solo los camiones de esa empresa de transporte. El camión sigue mostrando su punto de entrega."""
-    if conf is None or "SOLO PATENTES" not in conf.columns or C_PATENTE not in d.columns:
+    if conf is None:
+        return d
+    d = d.copy()
+    # SOLO TIPOLOGIA (ej. LAPACHO (El monte) = ASERRIN): los demás productos de ese punto pasan a OTRAS TIPOLOGIAS A
+    # (ej. AGROMAD). Va antes que la regla de patentes: lo que queda en el punto sigue esa regla.
+    if "SOLO TIPOLOGIA" in conf.columns and "OTRAS TIPOLOGIAS A" in conf.columns:
+        for prov, fila in conf.iterrows():
+            solo_t = {_canon_tipo(x.strip()).casefold()
+                      for x in str(fila.get("SOLO TIPOLOGIA", "")).replace(";", ",").split(",") if x.strip()}
+            destino_t = str(fila.get("OTRAS TIPOLOGIAS A", "")).strip()
+            if not solo_t or not destino_t:
+                continue
+            m = (d[C_PROV].str.casefold() == str(prov).casefold()) & ~d[C_TIPO].astype(str).str.casefold().isin(solo_t)
+            d.loc[m, C_PROV] = destino_t
+    if "SOLO PATENTES" not in conf.columns or C_PATENTE not in d.columns:
         return d
     emp = d["EMPRESA TRANSPORTE"].map(_txt).str.upper() if "EMPRESA TRANSPORTE" in d.columns else None
-    d = d.copy()
     for prov, fila in conf.iterrows():
         solo = {_patente(x) for x in str(fila.get("SOLO PATENTES", "")).replace(";", ",").split(",") if x.strip()}
         destino = str(fila.get("OTRAS PATENTES A", "")).strip()

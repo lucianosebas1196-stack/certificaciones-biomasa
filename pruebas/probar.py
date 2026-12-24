@@ -84,6 +84,25 @@ def p_calculos(cb):
     chk(cb.cuit_valido("30-00000001-5") and not cb.cuit_valido("30-00000001-6"), "control del dígito del CUIT")
 
 
+# ---------------------------------------------------------------------------------------------- 1b
+@bloque("1b. Separar un punto por producto (SOLO TIPOLOGIA)")
+def p_tipologia():
+    import pandas as pd
+    from motor.base import C_PROV, C_TIPO, C_PATENTE
+    from motor.lectura import separar_por_patente
+    d = pd.DataFrame({C_PROV: ["LAPACHO (El monte)"] * 3 + ["Otro"],
+                      C_TIPO: ["ASERRIN", "CHIP", "Fino/Raleo", "CHIP"],
+                      C_PATENTE: ["AA111AA"] * 4, "EMPRESA TRANSPORTE": ["X"] * 4})
+    conf = pd.DataFrame({"SOLO TIPOLOGIA": ["ASERRIN", ""], "OTRAS TIPOLOGIAS A": ["AGROMAD", ""],
+                         "SOLO PATENTES": ["", ""], "OTRAS PATENTES A": ["", ""], "SI TRANSPORTA": ["", ""]},
+                        index=["LAPACHO (El monte)", "Otro"])
+    r = separar_por_patente(d, conf)[C_PROV].tolist()
+    chk(r == ["LAPACHO (El monte)", "AGROMAD", "AGROMAD", "Otro"],
+        "el aserrín queda en el punto y los demás productos pasan al destino")
+    r2 = separar_por_patente(d, conf.drop(columns=["SOLO TIPOLOGIA", "OTRAS TIPOLOGIAS A"]))[C_PROV].tolist()
+    chk(r2 == d[C_PROV].tolist(), "sin las columnas nuevas, todo queda como antes")
+
+
 # ---------------------------------------------------------------------------------------------- 2
 @bloque("2. Lista blanca de IP")
 def p_lista_blanca(tmp):
@@ -363,6 +382,7 @@ def main():
         sys.path.insert(0, str(tmp))
         import cert_biomasa as cb
         p_calculos(cb)
+        p_tipologia()
         p_lista_blanca(tmp)
         p_base(tmp)
         p_config_bloqueado(cb, tmp)

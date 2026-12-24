@@ -152,7 +152,7 @@ def _sesion_de(request):
     return token, dict(us, usuario=ses["u"])
 
 
-app_web = FastAPI(title="Certificaciones de biomasa", version="3.0.4",
+app_web = FastAPI(title="Certificaciones de biomasa", version="3.0.5",
                   docs_url=None, redoc_url=None, openapi_url=None)
 # Un solo cambio a la vez: evita, por ejemplo, que un doble clic en "Confirmar" use dos números correlativos
 CANDADO = threading.RLock()

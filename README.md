@@ -1,6 +1,6 @@
 # Sistema web de certificaciones de biomasa
 
-**Versión 3.0.4** · diciembre de 2026
+**Versión 3.0.5** · diciembre de 2026
 
 Aplicación web interna que automatiza las certificaciones de entrega de biomasa a proveedores en una planta de generación de energía.
 
@@ -48,6 +48,11 @@ Lee el maestro de ingresos de camiones y la planilla de calidad del laboratorio.
 - **Usuarios y sesiones en SQLite** (antes JSON), con consultas parametrizadas y vencimiento de sesiones.
 - **Lista blanca de IP** para el modo red y **config a prueba de Excel abierto** (si está bloqueado, guarda una copia pendiente y la aplica sola).
 - **Versiones fijas** de las librerías en `requirements_web.txt`.
+
+### 3.0.5
+
+- **Separar un punto de entrega por producto:** dos columnas nuevas en el config, `SOLO TIPOLOGIA` y `OTRAS TIPOLOGIAS A`. Ejemplo: LAPACHO (El monte) · ASERRIN · AGROMAD → el aserrín se certifica al punto y el chip y los demás productos pasan a AGROMAD. Acepta varios productos separados por coma y se aplica antes que la regla de patentes. Sin esas columnas, todo funciona como antes.
+- Prueba automática nueva para esta regla.
 
 ### 3.0.2 a 3.0.4
 
