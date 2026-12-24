@@ -1019,7 +1019,12 @@ class App:
         if not c["numero"]:
             meta["numero"] = f"{self.estado['prefijo']}-{self.estado['proximo']:08d}"
             self.estado["proximo"] += 1
-        meta.setdefault("fecha", c["fecha"].isoformat())
+        return self._generar_documentos(key, usuario)
+
+    def _generar_documentos(self, key, usuario="", accion=None):
+        """PDF y Excel de una certificación que ya tiene número (confirmar o regenerar)."""
+        meta = self.estado["meta"].setdefault(key, {})
+        meta.setdefault("fecha", self.certs[key]["fecha"].isoformat())
         self.recalcular(key)
         c = self.certs[key]
         nombre = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in c["proveedor"]).strip("_")
@@ -1032,7 +1037,7 @@ class App:
         meta.update({"huella": cb.huella(c), "pdf": str(ruta), "confirmado_por": usuario,
                      "confirmado_el": datetime.now().isoformat(timespec="seconds")})
         self.estado["log"].append([datetime.now().strftime("%d/%m/%Y %H:%M:%S"), usuario,
-                                   "PDF regenerado" if regenerada else "Confirmada", key, "", "Nº", "", c["numero"],
+                                   accion or ("PDF regenerado" if regenerada else "Confirmada"), key, "", "Nº", "", c["numero"],
                                    f"{cb.decimal(c['tn'])} TN · {cb.pesos(c['importe'])}"])
         self.recalcular(key)
         c = self.certs[key]
@@ -1047,6 +1052,34 @@ class App:
         msg = (f"<b style=color:green>✅ Confirmada Nº {c['numero']}</b> · {cb.decimal(c['tn'])} TN{desc} · "
                f"<b>{cb.pesos(c['importe'])}</b><br>PDF: {ruta.name}<br>Excel: {ruta_x.name}")
         return True, msg, [ruta, ruta_x]
+
+    def cambiar_numero(self, key, numero, usuario=""):
+        """Cambia el Nº de una certificación, aunque ya esté confirmada. Si estaba confirmada, vuelve a generar el
+        PDF y el Excel con el Nº nuevo; los archivos con el Nº anterior pasan a la carpeta 'reemplazados'."""
+        if key not in self.certs:
+            return False, "Esta certificación no existe o quedó sin remitos.", []
+        c = self.certs[key]
+        meta = self.estado["meta"].setdefault(key, {})
+        anterior = c["numero"] or ""
+        estaba_confirmada = c["estado"] == "CONFIRMADA" and bool(meta.get("pdf"))
+        meta["numero"] = numero
+        self.estado["log"].append([datetime.now().strftime("%d/%m/%Y %H:%M:%S"), usuario, "Número cambiado", key,
+                                   "", "Nº", anterior, numero, ""])
+        if estaba_confirmada:
+            for campo in ("pdf", "excel"):
+                viejo = Path(meta.get(campo) or "")
+                if viejo.name and viejo.exists():
+                    dest = viejo.parent / "reemplazados"
+                    dest.mkdir(exist_ok=True)
+                    try:
+                        viejo.replace(dest / viejo.name)
+                    except OSError:
+                        pass
+            ok, msg, rutas = self._generar_documentos(key, usuario, accion="PDF regenerado (Nº cambiado)")
+            return ok, f"Nº cambiado: {anterior or '—'} → {numero}. " + msg, rutas
+        self.recalcular(key)
+        self.guardar_estado()
+        return True, f"Nº cambiado: {anterior or '—'} → {numero}.", []
 
     def marcar_revisadas(self, usuario, comentario, keys):
         """Sin editor: marca como revisadas las observaciones críticas (no bloqueantes) de esas certificaciones."""
