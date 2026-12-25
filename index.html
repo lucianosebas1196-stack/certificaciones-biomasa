@@ -370,6 +370,15 @@ async function conNumeroRepetido(enviar){
     return await enviar(true);
   }
 }
+// camiones que ya están en otra certificación confirmada: el Administrador puede seguir, a propósito
+async function conCamionesRepetidos(enviar){
+  try { return await enviar(false); }
+  catch(e){
+    if(!/Se pagarían dos veces/.test(e.message)) throw e;
+    if(!confirm(e.message + "\n\n¿Confirmar igual, a propósito?")) throw new Error("No se confirmó: revisá la frecuencia del proveedor (quincenal o mensual).");
+    return await enviar(true);
+  }
+}
 async function cambiarNumero(){
   const actual = (ACTUAL.numero || "").split("-").pop().replace(/^0+/, "");
   const txt = prompt(`Nº actual: ${ACTUAL.numero || "—"}\nNuevo número de certificación (solo el número):` +
@@ -438,7 +447,7 @@ async function confirmar(){
   const bt = $("#dConfirmar"); bt.disabled = true; bt.textContent = "Generando PDF y Excel…";
   const nroTxt = $("#dNumero") ? $("#dNumero").value.replace(/\D/g, "") : "";
   if(nroTxt && !confirm(`Se va a confirmar con el Nº ${nroTxt} (elegido a mano). ¿Seguir?`)){ bt.disabled = false; bt.textContent = "Confirmar y generar PDF + Excel"; return; }
-  try { ACTUAL = await conNumeroRepetido(forzar => post(`/api/confirmar?key=${encodeURIComponent(ACTUAL.key)}`, {usuario:usuario(), incluir_revisar:true, ...CTX, ...(nroTxt ? {numero: parseInt(nroTxt, 10), forzar} : {})}));
+  try { ACTUAL = await conCamionesRepetidos(duplicar => conNumeroRepetido(forzar => post(`/api/confirmar?key=${encodeURIComponent(ACTUAL.key)}`, {usuario:usuario(), incluir_revisar:true, duplicar, ...CTX, ...(nroTxt ? {numero: parseInt(nroTxt, 10), forzar} : {})})));
     pintarDetalle(); await refrescar(); aviso(`✅ Confirmada Nº ${ACTUAL.numero}: PDF y Excel listos`); }
   catch(e){ aviso(e.message, true); bt.disabled = false; bt.textContent = "Confirmar y generar PDF + Excel"; }
 }
@@ -453,7 +462,8 @@ $("#todos").onclick = async () => {
   if(!confirm(`Se van a confirmar ${pend} certificaciones (cada una toma un número correlativo). ¿Seguir?`)) return;
   $("#todos").disabled = true; $("#todos").textContent = "Certificando…";
   try { const r = await post("/api/confirmar_todos", {usuario:usuario(), incluir_revisar:$("#inclRev").checked, ...CTX}); GEN = r; pintarGeneral();
-    aviso(`✅ ${r.hechas} certificaciones confirmadas con PDF y Excel`); }
+    aviso(`✅ ${r.hechas} certificaciones confirmadas con PDF y Excel`);
+    if(r.dobles.length) alert(`No se confirmaron ${r.dobles.length}, porque sus camiones quedarían certificados dos veces:\n\n${r.dobles.join("\n")}\n\nAbrí cada proveedor y elegí su frecuencia (quincenal o mensual).`); }
   catch(e){ aviso(e.message, true); }
   $("#todos").disabled = false; $("#todos").textContent = "Certificar todos";
 };

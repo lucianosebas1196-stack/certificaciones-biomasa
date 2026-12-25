@@ -1,6 +1,6 @@
 # Sistema web de certificaciones de biomasa
 
-**Versión 3.0.5** · diciembre de 2026
+**Versión 3.0.6** · diciembre de 2026
 
 Aplicación web interna que automatiza las certificaciones de entrega de biomasa a proveedores en una planta de generación de energía.
 
@@ -48,6 +48,15 @@ Lee el maestro de ingresos de camiones y la planilla de calidad del laboratorio.
 - **Usuarios y sesiones en SQLite** (antes JSON), con consultas parametrizadas y vencimiento de sesiones.
 - **Lista blanca de IP** para el modo red y **config a prueba de Excel abierto** (si está bloqueado, guarda una copia pendiente y la aplica sola).
 - **Versiones fijas** de las librerías en `requirements_web.txt`.
+
+### 3.0.6
+
+- **Importe que cambia después de confirmar:** si un cambio posterior (por ejemplo, un descuento de humedad) modifica los kilos a pagar o el importe, la certificación pasa a MODIFICADA. También se detecta en las confirmadas con versiones anteriores, comparando con el importe que quedó en el registro.
+- **Camiones certificados dos veces:** «Certificar todos» no confirma quincena y mensual con los mismos camiones y avisa cuáles quedaron afuera. Confirmar igual solo lo puede hacer un Administrador, a propósito, y queda registrado.
+- **Descargas:** solo se pueden bajar los PDF y Excel de las certificaciones (antes se podía pedir cualquier archivo de la carpeta de trabajo).
+- **Archivo del mes a prueba de cortes:** se escribe aparte y se reemplaza al final, con copia anterior. Si se daña, el mes se abre con la copia y no repite números.
+- **Actualización liviana:** una carpeta de actualización sin Python usa el Python portátil de la instalación.
+- Pruebas nuevas (sección 8) con un mes inventado.
 
 ### 3.0.5
 

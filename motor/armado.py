@@ -13,7 +13,7 @@ from . import base as _valores   # valores generales que cambian en marcha (cort
 from .base import (
     ADV, CAMPOS, CRIT, C_DIA, C_NETO, C_PROV, C_REM_PLANTA, FILA_COLS, MYM_COLS, MYM_OTROS,
     ORDEN_PRODUCTOS, PRODUCTOS_CUADRO, SEP_VARIANTE, TIPOLOGIAS)
-from .formato import decimal, etiqueta_mym, nombre_producto, pct, tipo_base
+from .formato import decimal, etiqueta_mym, nombre_producto, pct, pesos, tipo_base
 from .descuentos import descuento_finos
 from .config import (
     _de_grupo, buscar_precio, corresponde, cuit_valido, info_proveedor, miembros, unidad,
@@ -485,13 +485,29 @@ def huella(c):
     return hashlib.md5(json.dumps(data, default=str).encode()).hexdigest()
 
 
+def control_pago(c):
+    """Lo que la huella no mira en el formato general: humedad y kilos a pagar de cada camión, y el importe. Va aparte
+    para no cambiar la huella: así las certificaciones ya confirmadas siguen valiendo."""
+    camiones = [[str(f["_id"]), round(float(f.get("Pen") or 0), 6), round(float(f.get("KilosNeto") or 0), 1)]
+                for _, f in c["filas"].iterrows()]
+    return hashlib.md5(json.dumps([c["importe"], camiones]).encode()).hexdigest()
+
+
+def _mismo_pago(c, meta):
+    if meta.get("control"):
+        return meta["control"] == control_pago(c)
+    if meta.get("importe_conf"):              # confirmada con una versión anterior: se compara el importe del registro
+        return meta["importe_conf"] == pesos(c["importe"])
+    return True
+
+
 def criticas_revisables(c):
     return sorted({o["msg"] for o in c["obs"] if o["sev"] == CRIT and not o["bloq"]})
 
 
 def estado_cert(c, meta):
     if meta.get("huella"):
-        return "CONFIRMADA" if meta["huella"] == huella(c) else "MODIFICADA"
+        return "CONFIRMADA" if meta["huella"] == huella(c) and _mismo_pago(c, meta) else "MODIFICADA"
     if any(o["bloq"] for o in c["obs"]):
         return "BLOQUEADA"
     pend = set(criticas_revisables(c)) - set(meta.get("ack", {}).get("msgs", []))

@@ -41,7 +41,7 @@ from motor.laboratorio import (  # noqa: F401
     finos_por_remito_hermanos, leer_humedad, limites_por_dia, mapear_humedad)
 from motor.armado import (  # noqa: F401
     _etiqueta_tramo, _txt_limite, armar_tramos, calcular_estandar, calcular_mym, con_tramos,
-    construir, criticas_revisables, cuadre, estado_cert, huella, importe,
+    construir, control_pago, criticas_revisables, cuadre, estado_cert, huella, importe,
     mostrar_humedad, orden_productos, periodos, tn_pagar)
 from motor.logo import (  # noqa: F401
     LOGO_B64, extraer_logo, logo_por_defecto)

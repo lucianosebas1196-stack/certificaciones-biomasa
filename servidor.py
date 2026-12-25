@@ -152,7 +152,7 @@ def _sesion_de(request):
     return token, dict(us, usuario=ses["u"])
 
 
-app_web = FastAPI(title="Certificaciones de biomasa", version="3.0.5",
+app_web = FastAPI(title="Certificaciones de biomasa", version="3.0.6",
                   docs_url=None, redoc_url=None, openapi_url=None)
 # Un solo cambio a la vez: evita, por ejemplo, que un doble clic en "Confirmar" use dos números correlativos
 CANDADO = threading.RLock()
@@ -776,14 +776,20 @@ def _leer_config():
     _numeracion_al_dia()
 
 
+def _estados_guardados():
+    """El estado de cada mes guardado en trabajo. Si uno está dañado usa su copia anterior; si tampoco sirve, al menos
+    los números de sus PDF, para no repetir ninguno."""
+    for r in TRABAJO.glob("certificaciones_*/estado_*.json"):
+        try:
+            yield ed.leer_estado(r)[0]
+        except (OSError, ValueError):
+            yield {"proximo": ed._proximo_segun_pdf(r.parent), "meta": {}}
+
+
 def _numero_mas_alto():
     """El próximo número libre según TODO lo ya confirmado en la carpeta trabajo (todos los meses)."""
     alto = 0
-    for r in TRABAJO.glob("certificaciones_*/estado_*.json"):
-        try:
-            e = json.loads(r.read_text(encoding="utf-8"))
-        except Exception:
-            continue
+    for e in _estados_guardados():
         alto = max(alto, int(e.get("proximo") or 0))
         for m in e.get("meta", {}).values():
             n = str(m.get("numero") or "")
@@ -1275,7 +1281,7 @@ def armar(p: Armar):
     with CANDADO:
         r = _armar(p)
         _sync()
-        return r
+        return _con_aviso(r)
 
 
 def _armar(p):
@@ -1303,7 +1309,13 @@ def _nuevo_app(p):
     ruta_est = salida / f"estado_{p.anio}-{p.mes:02d}.json"
     cands = [r for r in (S.archivos.get("estado"), ruta_est) if r and Path(r).exists()]
     for r in sorted(cands, key=lambda r: Path(r).stat().st_mtime, reverse=True):
-        e = json.loads(Path(r).read_text(encoding="utf-8"))
+        try:
+            e, recuperado = ed.leer_estado(r)
+        except ed.EstadoDanado as err:
+            raise HTTPException(500, str(err))
+        if recuperado:
+            S.aviso = (f"El archivo de {cb.MESES[p.mes]} {p.anio} estaba dañado: se recuperó la copia anterior. "
+                       "Revisá si falta el último cambio o la última certificación confirmada.")
         if (int(e["anio"]), int(e["mes"])) == (p.anio, p.mes):
             estado = e
             break
@@ -1548,6 +1560,7 @@ class Usuario(BaseModel):
     proveedor: str | None = None
     numero: int | None = None      # Nº de certificación puesto a mano (solo Administrador; opcional)
     forzar: bool = False           # usar el Nº aunque ya esté usado (ej. rectificación con el mismo número)
+    duplicar: bool = False         # confirmar aunque haya camiones ya certificados en otra (solo Administrador)
 
 
 @app_web.post("/api/confirmar")
@@ -1564,12 +1577,20 @@ def _confirmar(key, u):
     a = S.app
     u.usuario = _quien(u.usuario)
     _usuario(u.usuario)
+    rep = a.repetidos(key) if key in a.certs else {}
+    if rep:
+        quien = _usuario_actual()
+        if LOGIN_ACTIVO and (not quien or quien.get("rol") != "admin"):
+            raise HTTPException(403, a.texto_repetidos(rep) + " Revisá la frecuencia del proveedor (quincenal o mensual). "
+                                     "Solo un Administrador puede confirmarla igual.")
+        if not u.duplicar:
+            raise HTTPException(409, a.texto_repetidos(rep) + " Se pagarían dos veces.")
     if u.incluir_revisar and a.certs.get(key, {}).get("estado") == "REVISAR":
         a.marcar_revisadas(u.usuario, f"Revisado en la web ({u.usuario})", [key])
     deshacer = None
     if u.numero:
         deshacer = _numero_a_mano(a, key, int(u.numero), u.forzar)
-    ok, msg, rutas = a.confirmar_cert(key, u.usuario)
+    ok, msg, rutas = a.confirmar_cert(key, u.usuario, u.duplicar)
     if not ok and deshacer:
         deshacer()
     a.guardar_estado()
@@ -1582,12 +1603,9 @@ def _numeros_usados(salvo=None):
     """{número: ['Noviembre 2026 · 2Q|Proveedor A', ...]} con todos los Nº ya puestos (salvo la certificación `salvo`)."""
     usados = {}
     vistos = {}
-    for r in TRABAJO.glob("certificaciones_*/estado_*.json"):
-        try:
-            e = json.loads(r.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        vistos[(e.get("anio"), e.get("mes"))] = e
+    for e in _estados_guardados():
+        if "anio" in e:
+            vistos[(e["anio"], e["mes"])] = e
     for x in S.apps.values():
         vistos[(x.estado.get("anio"), x.estado.get("mes"))] = x.estado
     for (anio, mes), e in vistos.items():
@@ -1694,11 +1712,25 @@ def confirmar_todos(u: Usuario):
         return _con_aviso(r)
 
 
+def _camiones_dobles(a, keys):
+    """Las certificaciones de `keys` sin confirmar que comparten camiones con otra confirmada o con otra de `keys`
+    (ej. quincena y mensual de un proveedor sin frecuencia). No se elige una: lo decide una persona."""
+    dobles = {k for k in keys if a.certs[k]["estado"] != "CONFIRMADA" and a.repetidos(k)}
+    de_quien = {}
+    for k in keys:
+        if not a.estado["meta"].get(k, {}).get("huella"):
+            for i in a.certs[k]["filas"]["_id"]:
+                de_quien.setdefault(i, set()).add(k)
+    return dobles.union(*(ks for ks in de_quien.values() if len(ks) > 1))
+
+
 def _confirmar_todos(u):
     a = S.app
     u.usuario = _quien(u.usuario)
     _usuario(u.usuario)
     elegidas = [k for k, c in a.certs.items() if _corresponde(c, u.periodos, u.proveedor)]
+    dobles = _camiones_dobles(a, elegidas)
+    elegidas = [k for k in elegidas if k not in dobles]
     if u.incluir_revisar:
         rev = [k for k in elegidas if a.certs[k]["estado"] == "REVISAR"]
         if rev:
@@ -1711,13 +1743,24 @@ def _confirmar_todos(u):
         ok, msg, rr = a.confirmar_cert(k, u.usuario)
         (hechas if ok else pendientes).append(k)
     a.guardar_cierre()
-    return {"hechas": len(hechas), "pendientes": pendientes, **_estado_general(u.periodos, u.proveedor)}
+    return {"hechas": len(hechas), "pendientes": pendientes + sorted(dobles),
+            "dobles": [k.replace("|", " · ", 1) for k in sorted(dobles)], **_estado_general(u.periodos, u.proveedor)}
+
+
+def _es_certificacion(r):
+    """Solo los PDF y Excel de certificaciones_AAAA-MM: en trabajo también están los usuarios, el config y las claves."""
+    try:
+        partes = r.relative_to(TRABAJO.resolve()).parts
+    except ValueError:
+        return False
+    return (len(partes) >= 3 and partes[0].startswith("certificaciones_")
+            and (partes[1], r.suffix.lower()) in (("PDF", ".pdf"), ("EXCEL", ".xlsx")) and r.is_file())
 
 
 @app_web.get("/api/descargar")
 def descargar(ruta: str):
     r = Path(ruta).resolve()
-    if TRABAJO.resolve() not in r.parents or not r.exists():
+    if not _es_certificacion(r):
         raise HTTPException(404, "Archivo no encontrado.")
     return FileResponse(r, filename=r.name)
 
@@ -1802,8 +1845,9 @@ def descargar_juntas(anio: int, mes: int, tipo: str = "pdf", periodos: str = "",
 def _ultimo_entregado():
     """El número más alto ya entregado en una certificación confirmada (cualquier mes)."""
     alto = 0
-    estados = [json.loads(r.read_text(encoding="utf-8")) for r in TRABAJO.glob("certificaciones_*/estado_*.json")]
-    for e in estados + [a.estado for a in S.apps.values()]:
+    for e in [*_estados_guardados(), *(a.estado for a in S.apps.values())]:
+        if "anio" not in e:                            # mes ilegible: solo se conocen los números de sus PDF
+            alto = max(alto, int(e["proximo"]) - 1)
         for m in e.get("meta", {}).values():
             n = str(m.get("numero") or "")
             if "-" in n and n.rsplit("-", 1)[1].isdigit():

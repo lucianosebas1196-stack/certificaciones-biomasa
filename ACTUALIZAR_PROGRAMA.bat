@@ -8,7 +8,7 @@ if not exist "actualizar.py" (
   echo  ERROR: abriste el .bat desde ADENTRO del zip. Extrae el zip primero y abri el .bat de la carpeta extraida.
   goto fin
 )
-call "%~dp0_python.bat"
+call "%~dp0_python.bat" %1
 if not defined PY set PY=python
 title Actualizar programa de certificaciones
 %PY% actualizar.py %1

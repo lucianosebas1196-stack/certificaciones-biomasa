@@ -12,6 +12,8 @@ Qué prueban:
   6. Seguridad: inicio de sesión, bloqueo por intentos, roles, pedidos de otra página, IP no autorizada.
   7. Un mes completo con TUS archivos (los últimos que se subieron): armar, cuadre, confirmar, PDF, Excel,
      numeración sin repetidos y descargas.
+  8. Confirmar sin errores, con un mes inventado: importe que cambia después de confirmar, camiones que quedarían
+     certificados dos veces, descargas permitidas y archivo del mes dañado.
 
 Resultado: en pantalla y en pruebas/resultado_AAAA-MM-DD_HHMM.txt.
 """
@@ -310,6 +312,133 @@ def p_seguridad(sv):
     sv.EN_RED, sv.LOGIN_ACTIVO = False, False
 
 
+def _mes_inventado(cb, tmp):
+    """(maestro, config) de noviembre de 2020: ProvQ es quincenal; ProvA y ProvB no tienen frecuencia cargada."""
+    import io
+    import pandas as pd
+    filas = [{"DIA": pd.Timestamp(2020, 11, dia), "Nº Remito Planta": f"202011-{100 + i}", "PROVEEDOR NOMBRE": prov,
+              "PROVEEDOR N°REMITO": str(i), "TIPOLOGIA": "CHIP", "P BATEA": "B", "PESO NETO": 30000,
+              "TIPO DE MOVIMINETO": "Ingreso", "Quincena": "", "PESO LLENO": 45000, "PESO VACIO": 15000,
+              "PATENTE TRANSPORTE": "AA111AA", "EMPRESA TRANSPORTE": "X", "ENTRADA": 0.4}
+             for i, (dia, prov) in enumerate([(2, "ProvQ"), (3, "ProvQ"), (4, "ProvA"), (20, "ProvA"), (5, "ProvB")])]
+    maestro = io.BytesIO()
+    pd.DataFrame(filas).to_excel(maestro, sheet_name="Datos Entrada", index=False)
+    conf, _, par = cb.leer_config(str(tmp / "config_prueba.xlsx"))
+    provs = ["ProvQ", "ProvA", "ProvB"]
+    datos = [dict({c: "" for c in conf.columns}, **{"RAZÓN SOCIAL": p, "GRUPO": p, "CERTIFICAR": "SI",
+                                                    "DESCUENTA HUMEDAD": "NO", "CUIT": "30-00000001-5",
+                                                    "FRECUENCIA": "QUINCENAL" if p == "ProvQ" else ""}) for p in provs]
+    conf = pd.DataFrame(datos, index=pd.Index(provs, name="PROVEEDOR (maestro)"))
+    precios = pd.DataFrame([[p, "CHIP", 0, None, 10000, "", ""] for p in provs],
+                           columns=["GRUPO", "TIPOLOGIA", "DESDE_TN", "HASTA_TN", "PRECIO", "PUNTO", "ETIQUETA"])
+    ruta = tmp / "config_inventado.xlsx"
+    cb.guardar_config(ruta, conf, precios, par)
+    return maestro.getvalue(), ruta.read_bytes()
+
+
+@bloque("8. Confirmar sin errores (mes inventado)")
+def p_confirmar(sv, cb, tmp):
+    from starlette.testclient import TestClient
+    cli = lambda: TestClient(sv.app_web, base_url="http://localhost", client=("127.0.0.1", 5000))
+    c, q, quien = cli(), {"anio": 2020, "mes": 11}, {"usuario": "prueba"}
+    maestro, config = _mes_inventado(cb, tmp)
+    subir = lambda *fs: c.post("/api/archivos", files=[("archivos", f) for f in fs])
+    chk(subir(("inventado.xlsx", maestro), ("config_proveedores.xlsx", config)).status_code == 200, "subir el mes inventado")
+    armar = lambda: c.post("/api/armar", json=q)
+    confirmar = lambda k, **mas: c.post("/api/confirmar", params={"key": k}, json={**quien, **q, **mas})
+    estado = lambda g, k: next(x["estado"] for x in g["certs"] if x["key"] == k)
+    carpeta = Path(sv.TRABAJO) / "certificaciones_2020-11"
+    ruta = carpeta / "estado_2020-11.json"
+    try:
+        armar()
+        # todos juntos: los que no tienen frecuencia no se confirman dos veces
+        r = c.post("/api/confirmar_todos", json={**quien, **q}).json()
+        chk(r["hechas"] == 1 and estado(r, "1Q|ProvQ") == "CONFIRMADA", "certificar todos confirma al proveedor con frecuencia")
+        chk(len(r["dobles"]) == 5, "certificar todos no confirma quincena y mensual con los mismos camiones, y lo avisa")
+        chk(confirmar("1Q|ProvA").status_code == 200, "se puede confirmar la quincena sola")
+        chk(confirmar("2Q|ProvA").status_code == 200, "la otra quincena también: son otros camiones")
+        chk(confirmar("Mensual|ProvA").status_code == 409, "el mensual de esos camiones se frena")
+        c.post("/api/certificacion", params=dict(q, key="1Q|ProvA"), json={**quien, "motivo": "x", "frecuencia": "MENSUAL"})
+        chk(confirmar("Mensual|ProvA").status_code == 409, "y se frena aunque después se cambie la frecuencia")
+        chk(confirmar("Mensual|ProvA", duplicar=True).status_code == 200, "a propósito se puede, y queda en el registro")
+
+        # el importe cambia después de confirmar
+        k = "1Q|ProvQ"
+        d = c.get("/api/certificacion", params=dict(q, key=k)).json()
+        chk(d["importe"] == 600000 and d["estado"] == "CONFIRMADA", "certificación confirmada por $ 600.000")
+        hum = lambda v: c.post("/api/certificacion", params=dict(q, key=k),
+                               json={**quien, "motivo": "x", "desc_hum": {d["filas"][0]["id"]: v}}).json()
+        r = hum(20)
+        chk(r["importe"] == 540000 and r["estado"] == "MODIFICADA", "un descuento de humedad posterior la pasa a MODIFICADA")
+        chk(hum(None)["estado"] == "CONFIRMADA", "si se saca el descuento vuelve a CONFIRMADA")
+        hum(20)
+        r = confirmar(k).json()
+        chk(r["estado"] == "CONFIRMADA" and r["numero"] == d["numero"], "al volver a confirmar conserva el número")
+
+        # confirmada con una versión anterior (sin control del importe)
+        def reabrir(cambio):
+            e = json.loads(ruta.read_text(encoding="utf-8"))
+            for m in e["meta"].values():
+                m.pop("control", None)
+                m.pop("camiones", None)
+            cambio(e)
+            ruta.write_text(json.dumps(e), encoding="utf-8")
+            sv.S.apps.clear()
+            return armar().json()
+        chk(estado(reabrir(lambda e: None), k) == "CONFIRMADA", "las confirmadas con la versión anterior siguen CONFIRMADAS")
+        chk(estado(reabrir(lambda e: e["corr"]["pen_hum"].clear()), k) == "MODIFICADA",
+            "si el importe ya no es el del PDF, se detecta aunque sea de la versión anterior")
+
+        # descargas
+        sv.LOGIN_ACTIVO = True
+        reg = {"nombre": "Consulta Prueba", "rol": "consulta", "activo": True, "creado": ""}
+        sv._poner_clave(reg, "Consulta123", False)
+        sv._guardar_usuarios({**sv._leer_usuarios(), "consulta8": reg})
+        j = cli()
+        j.post("/api/login", json={"usuario": "consulta8", "clave": "Consulta123"})
+        bajar = lambda p: j.get("/api/descargar", params={"ruta": str(p)}).status_code
+        chk(bajar(r["pdf"]) == 200 and bajar(r["excel"]) == 200, "un usuario de consulta baja el PDF y el Excel")
+        internos = [sv.TRABAJO / "biomasa.db", sv.CONFIG_TRABAJO, ruta, sv.TRABAJO / "accesos.log",
+                    carpeta / "PDF" / ".." / ".." / "biomasa.db"]
+        chk(all(Path(p).exists() and bajar(p) == 404 for p in internos), "pero no los usuarios, el config ni otros archivos internos")
+        sv.LOGIN_ACTIVO = False
+
+        # archivo del mes dañado
+        confirmar(k)
+        antes = armar().json()
+        ruta.write_text(ruta.read_text(encoding="utf-8")[:300], encoding="utf-8")
+        sv.S.apps.clear()
+        r = armar()
+        g = r.json()
+        chk(r.status_code == 200 and "dañado" in g.get("aviso", ""), "con el archivo del mes cortado, abre con la copia anterior y avisa")
+        chk(g["proximo"] == antes["proximo"], "y la numeración no retrocede")
+        original = os.replace
+
+        def corte(a, b):
+            if str(b).endswith("estado_2020-11.json"):
+                raise KeyboardInterrupt
+            return original(a, b)
+        contenido = ruta.read_bytes()
+        os.replace = corte
+        try:
+            sv.S.apps[(2020, 11)].guardar_estado()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            os.replace = original
+        chk(ruta.read_bytes() == contenido, "si se corta mientras guarda, el archivo del mes queda entero")
+        ruta.write_text("{", encoding="utf-8")
+        Path(f"{ruta}.anterior").write_text("{", encoding="utf-8")
+        sv.S.apps.clear()
+        r = armar()
+        chk(r.status_code == 500 and "respaldos" in r.json()["detail"], "sin ninguna copia sana, dice qué hacer")
+        chk(f"{sv._numero_mas_alto():08d}" == antes["proximo"].rsplit("-", 1)[1], "y aun así no repite números")
+    finally:
+        sv.LOGIN_ACTIVO = False
+        sv.S.apps.clear()
+        shutil.rmtree(carpeta, ignore_errors=True)
+
+
 @bloque("7. Un mes completo con tus archivos")
 def p_mes(sv, cb, reales):
     from starlette.testclient import TestClient
@@ -392,6 +521,7 @@ def main():
         p_seguridad(sv)
         sv.LISTA_BLANCA.ruta.write_text("127.0.0.1\n", encoding="utf-8")
         p_mes(sv, cb, reales)
+        p_confirmar(sv, cb, tmp)
     finally:
         os.chdir(PROG)
         decir("")

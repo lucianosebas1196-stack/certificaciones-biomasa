@@ -2,7 +2,9 @@
 #  EDITOR — revisar, corregir y confirmar certificaciones en Google Colab
 # =============================================================================
 import json
+import os
 import shutil
+import time
 from datetime import date, datetime
 from pathlib import Path
 
@@ -115,6 +117,67 @@ class Selector:
                         self.w_buscar, self.w_prov, self.w_info]))
 
 
+# ----------------------------------------------------------------- archivo de cada mes (estado_AAAA-MM.json)
+class EstadoDanado(ValueError):
+    """El archivo del mes no se puede leer y tampoco su copia anterior."""
+
+
+def copia_anterior(ruta):
+    return Path(f"{ruta}.anterior")          # no termina en .json: no se confunde con el estado de un mes
+
+
+def _leer_json_estado(ruta):
+    """El estado, o None si el archivo no existe o está dañado."""
+    try:
+        e = json.loads(Path(ruta).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+    return e if isinstance(e, dict) and {"anio", "mes", "proximo", "meta", "corr", "log"} <= set(e) else None
+
+
+def _proximo_segun_pdf(carpeta):
+    """El número que sigue al más alto de los PDF ya generados: la copia anterior puede no tener el último."""
+    alto = 0
+    for r in Path(carpeta).glob("PDF/**/*.pdf"):
+        n = r.name.split("_")[0].rsplit("-", 1)[-1]
+        if n.isdigit():
+            alto = max(alto, int(n))
+    return alto + 1 if alto else 0
+
+
+def leer_estado(ruta):
+    """(estado, recuperado). Si el archivo está dañado usa la copia anterior y nunca vuelve a dar un número ya usado."""
+    e = _leer_json_estado(ruta)
+    if e is not None:
+        return e, False
+    e = _leer_json_estado(copia_anterior(ruta))
+    if e is None:
+        raise EstadoDanado(f"El archivo {Path(ruta).name} está dañado y no hay una copia anterior sana. "
+                           "Recuperalo de la última copia de seguridad (carpeta respaldos).")
+    e["proximo"] = max(int(e["proximo"]), _proximo_segun_pdf(Path(ruta).parent))
+    return e, True
+
+
+def escribir_estado(ruta, estado):
+    """Escribe en un archivo aparte y reemplaza al final: si se corta la luz queda el anterior o el nuevo, entero."""
+    ruta = Path(ruta)
+    tmp = Path(f"{ruta}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(estado, ensure_ascii=False, indent=1, default=str))
+        f.flush()
+        os.fsync(f.fileno())
+    if _leer_json_estado(ruta) is not None:              # un archivo dañado no pisa la copia sana
+        shutil.copyfile(ruta, copia_anterior(ruta))
+    for intento in range(8):                             # en Windows un antivirus puede tenerlo abierto un instante
+        try:
+            os.replace(tmp, ruta)
+            return
+        except PermissionError:
+            time.sleep(0.2 * (intento + 1))
+    # no es PermissionError a propósito: ese error se toma como "el config está abierto en Excel"
+    raise RuntimeError(f"No pude guardar {ruta.name}: otro programa lo tiene abierto. Cerralo y volvé a intentar.")
+
+
 class App:
     def __init__(self, maestro, conf, precios, par, anio, mes, tipo="ambas", salida="certificaciones",
                  logo=None, proveedores=None, estado=None, origen="", descargar_pdf=True, ruta_config=None,
@@ -143,6 +206,7 @@ class App:
         self.estado["corr"].setdefault("finos", {})
         for k in ("humedad_camion", "desc_gran", "pen_hum"):
             self.estado["corr"].setdefault(k, {})
+        self._importes_confirmados()
         # Día de corte de la quincena: si el mes ya tiene certificaciones confirmadas se mantiene el que se usó
         # si no se pide un corte, se usa el último elegido para ese mes (estado) y si no, el del config
         pedido = int(corte if corte is not None else (self.estado.get("corte") or par.get("DIA_CORTE_QUINCENA", cb.DIA_CORTE)))
@@ -169,6 +233,46 @@ class App:
         self.cuad = cb.cuadre(self.d0, self.d, self.certs, self.conf, self.estado["anio"],
                               self.estado["mes"], self.proveedores)
 
+    def _importes_confirmados(self):
+        """Las confirmadas con una versión anterior no tienen control_pago: se toma el importe que quedó en el
+        registro al confirmarlas, para detectar si después cambió."""
+        importes = {}
+        for r in self.estado["log"]:
+            if len(r) > 8 and r[5] == "Nº" and " · " in str(r[8]):
+                importes[r[3]] = str(r[8]).rsplit(" · ", 1)[1]
+        for k, m in self.estado["meta"].items():
+            if m.get("huella") and not m.get("control") and k in importes:
+                m["importe_conf"] = importes[k]
+
+    def repetidos(self, key):
+        """{certificación confirmada: [camiones]} con los camiones de `key` que ya están en otra confirmada. Si `key`
+        ya se había confirmado, solo cuentan los camiones que se le agregaron después."""
+        ids = {str(i) for i in self.certs[key]["filas"]["_id"]}
+        meta = self.estado["meta"].get(key, {})
+        if meta.get("huella"):
+            ids -= set(meta.get("camiones") or ids)
+        res = {}
+        for k, m in self.estado["meta"].items():
+            if k == key or not m.get("huella") or not ids:
+                continue
+            if k in self.certs:
+                otros = {str(i) for i in self.certs[k]["filas"]["_id"]}
+            elif "camiones" in m:                        # ya no está en la lista (cambió la frecuencia), pero se entregó
+                otros = set(m["camiones"])
+            else:                                        # ídem, confirmada con una versión anterior
+                (p1, u1), (p2, u2) = key.split("|", 1), k.split("|", 1)
+                otros = ids if u1 == u2 and "Mensual" in (p1, p2) else set()
+            if ids & otros:
+                res[k] = sorted(ids & otros)
+        return res
+
+    def texto_repetidos(self, rep):
+        partes = []
+        for k, ids in rep.items():
+            per, prov = k.split("|", 1)
+            partes.append(f"{per} de {prov} (Nº {self.estado['meta'][k].get('numero') or '—'}, {len(ids)} camiones)")
+        return "Hay camiones que ya están certificados en: " + "; ".join(partes) + "."
+
     def recalcular(self, key):
         """Rearma solo una certificación (cuando cambian número, fecha o confirmación, no los datos)."""
         nuevos, _, _ = cb.construir(self.d, self.d0, self.conf, self.precios, self.estado, self.tipo, self.raw,
@@ -188,8 +292,7 @@ class App:
 
     def guardar_estado(self):
         self.par["NUMERO_INICIAL"] = max(int(self.par["NUMERO_INICIAL"]), int(self.estado["proximo"]))
-        self.ruta_estado.write_text(json.dumps(self.estado, ensure_ascii=False, indent=1, default=str),
-                                    encoding="utf-8")
+        escribir_estado(self.ruta_estado, self.estado)
         self._respaldar_config()
         try:
             cb.guardar_config(self.ruta_config, self.conf, self.precios, self.par)
@@ -1000,8 +1103,9 @@ class App:
                     display(W.HTML(f"<small style=color:#B26B00>No se pudo descargar {Path(r).name} ({e}). "
                                    "Queda en el zip del Paso 7.</small>"))
 
-    def confirmar_cert(self, key, usuario=""):
-        """Confirma una certificación: número, PDF y Excel. Devuelve (ok, mensaje_html, [rutas])."""
+    def confirmar_cert(self, key, usuario="", duplicar=False):
+        """Confirma una certificación: número, PDF y Excel. Devuelve (ok, mensaje_html, [rutas]).
+        No certifica dos veces el mismo camión, salvo que se pida a propósito (duplicar)."""
         if key not in self.certs:
             return False, "<b style=color:red>Esta certificación no existe o quedó sin remitos.</b>", []
         c = self.certs[key]
@@ -1016,6 +1120,13 @@ class App:
         if c["estado"] == "REVISAR":
             return False, ("<b style=color:#B26B00>⚠️ Hay observaciones críticas sin revisar.</b> Revisalas, marcá "
                            "<i>Revisé las observaciones críticas</i>, escribí el comentario y volvé a confirmar."), []
+        rep = self.repetidos(key)
+        if rep and not duplicar:
+            return False, self.texto_repetidos(rep), []
+        if rep:
+            self.estado["log"].append([datetime.now().strftime("%d/%m/%Y %H:%M:%S"), usuario,
+                                       "Camiones certificados dos veces a propósito", key, "", "", "", "",
+                                       self.texto_repetidos(rep)])
         if not c["numero"]:
             meta["numero"] = f"{self.estado['prefijo']}-{self.estado['proximo']:08d}"
             self.estado["proximo"] += 1
@@ -1034,7 +1145,9 @@ class App:
         ruta = carpeta / f"{base}.pdf"
         cb.pdf_certificacion(ruta, c, self.logo)
         regenerada = bool(meta.get("huella"))
-        meta.update({"huella": cb.huella(c), "pdf": str(ruta), "confirmado_por": usuario,
+        meta.pop("importe_conf", None)
+        meta.update({"huella": cb.huella(c), "control": cb.control_pago(c),
+                     "camiones": [str(i) for i in c["filas"]["_id"]], "pdf": str(ruta), "confirmado_por": usuario,
                      "confirmado_el": datetime.now().isoformat(timespec="seconds")})
         self.estado["log"].append([datetime.now().strftime("%d/%m/%Y %H:%M:%S"), usuario,
                                    accion or ("PDF regenerado" if regenerada else "Confirmada"), key, "", "Nº", "", c["numero"],
